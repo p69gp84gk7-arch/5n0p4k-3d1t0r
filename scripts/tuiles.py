@@ -6,10 +6,12 @@ Le zoom maximal dépend de la finesse des photos : 18 si elles montrent des dét
 d'au moins 45 cm, sinon 17 (au-delà, l'appli agrandit le niveau 17 : même rendu,
 3 fois moins de place).
 
-Le contraste est réglé automatiquement : les 1 % de pixels les plus sombres
-deviennent noirs et les 1 % les plus clairs blancs ; puis les tons moyens sont
-éclaircis ou assombris pour que le gris médian tombe au milieu (MILIEU) : ni trop
-clair (1995, 1980 : prairies et neige très blanches), ni trop sombre (vieux scans).
+Le contraste est réglé automatiquement : les 0,5 % de pixels les plus sombres
+deviennent noirs et les 0,5 % les plus clairs blancs, couleur par couleur (ce qui
+retire le voile bleu-vert des photos couleur délavées : 1993, 1998) ; puis les tons
+moyens sont éclaircis ou assombris pour que le gris médian tombe au milieu (MILIEU) ;
+enfin le contraste local est renforcé, secteur par secteur, pour percer le voile de
+brume (détails des forêts et des prairies), à moitié seulement pour rester naturel.
 
 Usage : python3 scripts/tuiles.py 1958-10-25
 """
@@ -18,6 +20,7 @@ import shutil
 import subprocess
 import sys
 
+import cv2
 import numpy as np
 from osgeo import gdal
 
@@ -30,7 +33,9 @@ gdal.UseExceptions()
 ZOOM_MIN = 13
 FINESSE_ZOOM_18 = 0.45   # m Web Mercator par pixel de photo
 QUALITE = 70
-ETIREMENT = (1, 99)   # percentiles ramenés au noir et au blanc
+ETIREMENT = (0.5, 99.5)   # percentiles ramenés au noir et au blanc
+CONTRASTE_LOCAL = 0.5     # part du contraste local (0 : aucun, 1 : entier)
+SECTEUR = 1500            # taille (pixels) des secteurs du contraste local
 MILIEU = 120          # valeur visée pour le gris médian (sur 255)
 GAMMA_LIMITES = (0.6, 1.8)   # correction des tons moyens : < 1 éclaircit, > 1 assombrit
 MOIS = ["janv.", "févr.", "mars", "avril", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
@@ -71,31 +76,58 @@ def ajoute_a_la_liste(date):
         fichier.write_text(json.dumps(annees, indent=1, ensure_ascii=False) + "\n")
 
 
+def affichage(mosaique, sortie):
+    """Image prête pour le site (rouge, vert, bleu, transparence) : contraste réglé
+    couleur par couleur, tons moyens au milieu, contraste local renforcé."""
+    ds = gdal.Open(str(mosaique))
+    couleur = nb_couleurs(ds) == 3
+    bandes = [ds.GetRasterBand(b).ReadAsArray() for b in ((1, 2, 3) if couleur else (1,))]
+    alpha = bande_alpha(ds).ReadAsArray()
+    gt, proj = ds.GetGeoTransform(), ds.GetProjection()
+    ds = None
+    utile = alpha > 0
+    pas = max(1, int(np.sqrt(utile.sum() / 4e6)))        # échantillon pour les percentiles
+    ech = utile[::pas, ::pas]
+    norm = []
+    for b in bandes:
+        bas, haut = (float(v) for v in np.percentile(b[::pas, ::pas][ech], ETIREMENT))
+        norm.append(np.clip((b.astype(np.float32) - bas) / max(haut - bas, 1.0), 0, 1))
+    lum = (0.3 * norm[0] + 0.59 * norm[1] + 0.11 * norm[2]) if couleur else norm[0]
+    median = float(np.clip(np.median(lum[::pas, ::pas][ech]), 0.05, 0.95))
+    gamma = float(np.clip(np.log(MILIEU / 255) / np.log(median), *GAMMA_LIMITES))
+    img = [(np.power(n, gamma) * 255).astype(np.uint8) for n in norm]
+    del norm, lum
+    h, w = alpha.shape
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(max(2, w // SECTEUR), max(2, h // SECTEUR)))
+    if couleur:
+        lab = cv2.cvtColor(np.dstack(img), cv2.COLOR_RGB2LAB)
+        l = lab[:, :, 0]
+        lab[:, :, 0] = cv2.addWeighted(clahe.apply(l), CONTRASTE_LOCAL, l, 1 - CONTRASTE_LOCAL, 0)
+        img = list(np.moveaxis(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), -1, 0))
+        del lab
+    else:
+        g = img[0]
+        img = [cv2.addWeighted(clahe.apply(g), CONTRASTE_LOCAL, g, 1 - CONTRASTE_LOCAL, 0)] * 3
+    out = gdal.GetDriverByName("GTiff").Create(str(sortie), w, h, 4, gdal.GDT_Byte,
+                                               ["TILED=YES", "COMPRESS=DEFLATE", "PREDICTOR=2", "BIGTIFF=YES"])
+    out.SetGeoTransform(gt)
+    out.SetProjection(proj)
+    for k, b in enumerate(img + [alpha]):
+        out.GetRasterBand(k + 1).WriteArray(np.where(utile, b, 0) if k < 3 else b)
+    out.GetRasterBand(4).SetColorInterpretation(gdal.GCI_AlphaBand)
+    out = None
+    return float(np.percentile(bandes[0][::pas, ::pas][ech], ETIREMENT[0])), \
+        float(np.percentile(bandes[0][::pas, ::pas][ech], ETIREMENT[1])), gamma
+
+
 def main():
     date = sys.argv[1]
     mosaique = RECALES / date / "mosaique.tif"
     sortie = TUILES / date
     if sortie.exists():
         shutil.rmtree(sortie)
-    # réglage du contraste, mesuré sur la partie utile de la mosaïque
-    ds = gdal.Open(str(mosaique))
-    w = min(2000, ds.RasterXSize)
-    h = int(w * ds.RasterYSize / ds.RasterXSize)
-    gris = lire_gris(ds, buf_xsize=w, buf_ysize=h)
-    utile = bande_alpha(ds).ReadAsArray(buf_xsize=w, buf_ysize=h) > 0
-    bas, haut = (float(v) for v in np.percentile(gris[utile], ETIREMENT))
-    haut = max(haut, bas + 1)
-    median = float(np.clip((np.median(gris[utile]) - bas) / (haut - bas), 0.05, 0.95))
-    gamma = float(np.clip(np.log(MILIEU / 255) / np.log(median), *GAMMA_LIMITES))
-    couleur = nb_couleurs(ds) == 3
-    ds = None
-    # le WebP veut du rouge-vert-bleu + transparence : en noir et blanc, le gris est recopié
-    # 3 fois ; en couleur, le même réglage est appliqué aux trois couleurs (teintes gardées)
-    rgba = RECALES / date / "mosaique_rgba.vrt"
-    etire = [bas, haut, 0, 255]
-    gdal.Translate(str(rgba), str(mosaique), format="VRT", bandList=[1, 2, 3, 4] if couleur else [1, 1, 1, 2],
-                   scaleParams=[etire, etire, etire, [0, 255, 0, 255]],
-                   exponents=[gamma, gamma, gamma, 1])
+    rgba = RECALES / date / "mosaique_affichage.tif"
+    bas, haut, gamma = affichage(mosaique, rgba)
     gdal2tiles = shutil.which("gdal2tiles.py") or shutil.which("gdal2tiles")
     zmax = zoom_max(date)
     subprocess.run([sys.executable, gdal2tiles, "--xyz", "-z", f"{ZOOM_MIN}-{zmax}", "-r", "average",
@@ -107,7 +139,7 @@ def main():
     (sortie / "info.json").write_text(json.dumps(info(date, zmax), ensure_ascii=False) + "\n")
     ajoute_a_la_liste(date)
     print(f"{date} : {taille(sortie) / 1e6:.1f} Mo de tuiles, zooms {ZOOM_MIN} à {zmax} "
-          f"(contraste : {bas:.0f}-{haut:.0f} -> 0-255, tons moyens {gamma:.2f})")
+          f"(contraste : {bas:.0f}-{haut:.0f} -> 0-255, tons moyens {gamma:.2f}, contraste local {CONTRASTE_LOCAL:.0%})")
     print(f"Total du dossier tiles/ : {taille(TUILES) / 1e6:.1f} Mo")
 
 
