@@ -9,6 +9,18 @@ l'afficher. Partout, les boutons ‹ et › passent à la date précédente ou s
 La barre des dates se rétracte avec la petite poignée au-dessus d'elle, et la
 fenêtre en haut à gauche se réduit en un bouton « i ». Le site retient ces choix.
 
+**Vue en relief (3D) :** le bouton « 3D » pose les images de l'année choisie sur le
+relief de l'IGN. Sur téléphone : un doigt pour se déplacer, deux doigts pour zoomer,
+tourner et incliner (glisser vers le haut). À la souris : clic droit maintenu (ou
+Ctrl + clic) pour tourner et incliner, molette pour zoomer.
+
+**Ajouter vos propres fichiers :** le bouton « Ajouter un fichier » (ou un
+glisser-déposer sur la carte) affiche par-dessus les images un fichier KML, KMZ,
+GPX, GeoJSON, DXF ou Shapefile (zippé). Le fichier reste sur votre appareil, rien
+n'est envoyé. Un DXF est lu en Lambert 93 ou en coniques CC42/CC43 (le site choisit
+celle qui tombe sur Superbagnères). Un DWG (AutoCAD) ne peut pas être lu par un
+navigateur : enregistrez-le d'abord en DXF.
+
 **Le site :** https://p69gp84gk7-arch.github.io/5n0p4k-3d1t0r/
 
 ## D'où viennent les images ?
@@ -144,9 +156,9 @@ refaits avec `python3 scripts/apercus.py`.
 
 | Dossier / fichier   | Rôle |
 |---------------------|------|
-| `index.html`        | le site (carte Leaflet, curseur des années, comparaison) |
+| `index.html`        | le site (carte Leaflet, curseur des années, comparaison, vue 3D MapLibre, fichiers ajoutés) |
 | `annees.json`       | la liste des dates recalées (prévues ou publiées) |
-| `tiles/`            | les tuiles des années recalées (un dossier par date) |
+| `tiles/`            | les tuiles des années recalées (un dossier par date) ; `tiles/relief/` : le relief de la vue 3D (`scripts/relief.py`) |
 | `controle/`         | une image de contrôle par date recalée |
 | `placer.html`       | la page pour placer une photo à la main |
 | `placer/`           | aperçus des photos IGN, liste des photos, points placés à la main |

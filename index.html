@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Superbagnères, remonter le temps</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 :root{
@@ -150,12 +151,36 @@ body{background:var(--bg);color:var(--ink);font-family:Barlow,"Segoe UI",system-
 .tag.right select option{color:#14212c}
 .zlevel{position:absolute;left:12px;bottom:40px;z-index:700;font-size:12px;color:#fff;text-shadow:0 1px 2px #000;pointer-events:none}
 .compare .zlevel{display:none}
+
+/* --- vue 3D (relief IGN) --- */
+#map3d{position:absolute;inset:0;z-index:600;display:none;background:#9fb4c4}
+.en3d #map3d{display:block}
+.en3d .zlevel{display:none}
+.zoom button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.zoom #b3d{font:700 15px/1 "Barlow Condensed",sans-serif}
+.aide3d{position:absolute;left:50%;top:12px;transform:translateX(-50%);z-index:700;display:none;max-width:calc(100% - 140px);
+  background:rgba(10,18,26,.72);color:#fff;font-size:12px;line-height:1.3;padding:6px 10px;border-radius:6px;text-align:center;pointer-events:none}
+.en3d .aide3d{display:block}
+.maplibregl-ctrl-top-right{top:56px}
+@media (max-width:720px){ .aide3d{top:60px;max-width:calc(100% - 24px)} }
+
+/* --- fichiers ajoutés (KML, GPX, DXF…) --- */
+.fichiers{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.fichiers .ajout{border:1px dashed var(--line);background:transparent;color:var(--ink);border-radius:8px;padding:7px 12px;font:600 14px Barlow,sans-serif;cursor:pointer}
+.fichiers .puce{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:14px;padding:3px 4px 3px 10px;font-size:12px;max-width:220px}
+.fichiers .puce span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fichiers .puce i{width:10px;height:10px;border-radius:2px;flex:none}
+.fichiers .puce button{border:0;background:transparent;color:var(--muted);font:600 15px/1 Barlow,sans-serif;cursor:pointer;width:22px;height:22px}
+.ajout:focus-visible,.fichiers .puce button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.leaflet-popup-content{font:13px/1.35 Barlow,sans-serif}
 </style>
 </head>
 <body>
 <div class="app" id="app">
   <div class="view" id="view">
     <div id="map" aria-label="Carte de Superbagnères"></div>
+    <div id="map3d" aria-label="Vue en relief de Superbagnères"></div>
+    <div class="aide3d" id="aide3d">Un doigt : déplacer · deux doigts : zoomer, tourner, incliner (glisser vers le haut) · souris : clic droit maintenu pour tourner et incliner</div>
     <div class="curtain" id="curtain"><button class="grip" id="grip" aria-label="Déplacer le rideau de comparaison">⇆</button></div>
     <span class="tag left" id="tagLeft"></span>
     <span class="tag right"><select id="ref" aria-label="Année affichée à droite du rideau"></select></span>
@@ -169,6 +194,7 @@ body{background:var(--bg);color:var(--ink);font-family:Barlow,"Segoe UI",system-
       <button id="zin" aria-label="Zoomer">+</button>
       <button id="zout" aria-label="Dézoomer">−</button>
       <button id="zreset" aria-label="Revoir tout le domaine" style="font-size:15px">⤢</button>
+      <button id="b3d" aria-pressed="false" aria-label="Vue en relief (3D)">3D</button>
     </div>
     <div class="zlevel" id="zlevel"></div>
   </div>
@@ -192,10 +218,15 @@ body{background:var(--bg);color:var(--ink);font-family:Barlow,"Segoe UI",system-
       <button class="play" id="play">▶ Lecture</button>
       <label class="check"><input type="checkbox" id="fondu"> Fondu entre les années</label>
       <label class="check"><input type="checkbox" id="plan"> Superposer la carte IGN</label>
+      <div class="fichiers" id="fichiers">
+        <button class="ajout" id="ajout" title="KML, KMZ, GPX, GeoJSON, DXF, Shapefile (.zip) : le fichier reste sur votre appareil">＋ Ajouter un fichier (KML, GPX, DXF…)</button>
+        <input type="file" id="fichier" accept=".kml,.kmz,.gpx,.geojson,.json,.dxf,.zip" multiple hidden>
+      </div>
     </div>
   </div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.js"></script>
 <script>
 const WMTS = (layer, fmt, style='normal') =>
   `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${layer}&STYLE=${style}&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=${fmt}`;
@@ -311,6 +342,7 @@ function render(){
     if(!keep && map.hasLayer(layer)) map.removeLayer(layer);
     if(keep) layer.setOpacity(j===i ? 1 : (j===i+1 ? f : 0));
   });
+  if(en3d) annee3d(i, f);
   const n=Math.round(v), Ly=LAYERS[n];
   yearEl.firstChild.nodeValue = Ly.y;
   yearEl.querySelector('small').textContent = Ly.d;
@@ -357,6 +389,7 @@ function clip(){
 }
 map.on('move zoom resize', clip);
 function setMode(c){
+  if(c && en3d) basculer3d(false);   // le rideau n'existe qu'en 2D
   compare=c; app.classList.toggle('compare',c);
   $('mScroll').setAttribute('aria-pressed',!c); $('mCompare').setAttribute('aria-pressed',c);
   // à gauche du rideau : l'année du curseur (on part de la plus ancienne)
@@ -385,12 +418,12 @@ L.DomEvent.disableClickPropagation(document.querySelector('.zoom'));
 L.DomEvent.disableScrollPropagation(document.querySelector('.title'));
 
 /* ---------- carte IGN ---------- */
-$('plan').onchange=e=> e.target.checked ? plan.addTo(map) : map.removeLayer(plan);
+$('plan').onchange=e=>{ e.target.checked ? plan.addTo(map) : map.removeLayer(plan); if(en3d) plan3d(); };
 
 /* ---------- zoom ---------- */
-$('zin').onclick=()=>map.zoomIn(1);
-$('zout').onclick=()=>map.zoomOut(1);
-$('zreset').onclick=()=>map.setView(HOME.center, HOME.zoom);
+$('zin').onclick=()=> en3d ? vue3d.zoomIn() : map.zoomIn(1);
+$('zout').onclick=()=> en3d ? vue3d.zoomOut() : map.zoomOut(1);
+$('zreset').onclick=()=> en3d ? vue3d.flyTo(VUE3D) : map.setView(HOME.center, HOME.zoom);
 function showScale(){
   const z=map.getZoom(), lat=map.getCenter().lat;
   const mpp = 156543.03*Math.cos(lat*Math.PI/180)/Math.pow(2,z);
@@ -464,6 +497,210 @@ function reduireTitre(r){
 $('reduireTitre').onclick=()=>reduireTitre(!$('titre').classList.contains('reduit'));
 L.DomEvent.disableClickPropagation($('titre'));
 reduireTitre(lire('titreReduit', matchMedia('(max-width:720px)').matches));
+
+/* ---------- vue 3D ----------
+   les mêmes images, posées sur le relief de l'IGN (tiles/relief/, fait par
+   scripts/relief.py). Bibliothèque MapLibre : un doigt déplace, deux doigts zoomer,
+   tournent et inclinent ; à la souris, clic droit maintenu (ou Ctrl) pour tourner. */
+const absolu = chemin => new URL(chemin, location.href).href;
+const tuiles3d = l => l.tuiles ? `${absolu(l.tuiles)}/{z}/{x}/{y}.webp` : WMTS(l.id, l.f, l.st);
+const VUE3D = {center:[0.566, 42.770], zoom:13.6, pitch:62, bearing:-35, duration:1200};
+let vue3d=null, en3d=false, pret3d=false;   // pret3d : style chargé, on peut ajouter des couches
+function cree3d(){
+  vue3d = new maplibregl.Map({
+    container:'map3d', center:VUE3D.center, zoom:VUE3D.zoom, pitch:VUE3D.pitch, bearing:VUE3D.bearing,
+    maxPitch:80, minZoom:9, maxZoom:19, attributionControl:{compact:true},
+    style:{version:8,
+      sources:{
+        fond:{type:'raster', tiles:[WMTS("GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2","image/png")], tileSize:256, maxzoom:19},
+        relief:{type:'raster-dem', tiles:[absolu('tiles/relief/{z}/{x}/{y}.png')], tileSize:256, encoding:'mapbox',
+          minzoom:8, maxzoom:14, attribution:'Relief © IGN (RGE ALTI)'}
+      },
+      layers:[
+        {id:'ciel', type:'background', paint:{'background-color':'#9fb4c4'}},
+        {id:'fond', type:'raster', source:'fond'}
+      ]}
+  });
+  vue3d.attributionControl?.addAttribution?.('Images © IGN – Géoplateforme');
+  vue3d.addControl(new maplibregl.NavigationControl({visualizePitch:true}), 'top-right');
+  // dès que le style est prêt (sans attendre que toutes les images soient arrivées)
+  vue3d.once('style.load', ()=>{
+    pret3d=true;
+    vue3d.setTerrain({source:'relief', exaggeration:1.2});
+    try{ vue3d.setSky({'sky-color':'#9fc1df','horizon-color':'#dfe9f2','fog-color':'#dfe9f2','sky-horizon-blend':0.6,'horizon-fog-blend':0.4,'fog-ground-blend':0.8}); }catch(e){}
+    render(); plan3d(); fichiers.forEach(ajoute3d);
+  });
+}
+function couche3d(i){
+  const id='an'+i;
+  if(!vue3d.getSource(id)){
+    const l=LAYERS[i];
+    vue3d.addSource(id, {type:'raster', tiles:[tuiles3d(l)], tileSize:256, maxzoom:l.max,
+      ...(l.tuiles ? {minzoom:13, bounds:[0.515,42.745,0.615,42.810]} : {})});
+  }
+  if(!vue3d.getLayer(id)) vue3d.addLayer({id, type:'raster', source:id, paint:{'raster-fade-duration':0}}, dessousDe());
+  return id;
+}
+function annee3d(i, f){
+  if(!pret3d) return;
+  const garde = new Set([i, ...(f>0 && i+1<=LAST ? [i+1] : [])]);
+  garde.forEach(j=>couche3d(j));
+  vue3d.getStyle().layers.filter(c=>c.id.startsWith('an')).forEach(c=>{
+    const j=+c.id.slice(2);
+    if(!garde.has(j)) vue3d.removeLayer(c.id);
+    else vue3d.setPaintProperty(c.id,'raster-opacity', j===i ? 1 : f);
+  });
+  // l'année suivante (fondu) passe au-dessus
+  if(garde.size>1) vue3d.moveLayer('an'+(i+1), dessousDe());
+}
+function plan3d(){
+  if(!pret3d) return;
+  const voulu=$('plan').checked;
+  if(voulu && !vue3d.getLayer('plan')){
+    if(!vue3d.getSource('plan')) vue3d.addSource('plan',{type:'raster', tiles:[WMTS("GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2","image/png")], tileSize:256, maxzoom:19});
+    vue3d.addLayer({id:'plan', type:'raster', source:'plan', paint:{'raster-opacity':.6}}, premierFichier());
+  }
+  if(!voulu && vue3d.getLayer('plan')) vue3d.removeLayer('plan');
+}
+function basculer3d(on){
+  if(on===en3d) return;
+  if(on && compare) setMode(false);
+  en3d=on; app.classList.toggle('en3d', on);
+  $('b3d').classList.toggle('on', on); $('b3d').setAttribute('aria-pressed', on);
+  if(on){
+    const c=map.getCenter();
+    if(!vue3d) cree3d();
+    vue3d.resize();
+    vue3d.jumpTo({center:[c.lng,c.lat], zoom:Math.max(12, map.getZoom()-1.3), pitch:VUE3D.pitch, bearing:VUE3D.bearing});
+    render();
+  } else {
+    const c=vue3d.getCenter();
+    map.setView([c.lat,c.lng], Math.min(20, vue3d.getZoom()+1));
+  }
+}
+$('b3d').onclick=()=>basculer3d(!en3d);
+
+/* ---------- fichiers ajoutés : KML, KMZ, GPX, GeoJSON, DXF, Shapefile ----------
+   lus sur l'appareil, jamais envoyés. Les bibliothèques ne sont chargées que si
+   besoin. Un DXF n'indique pas ses coordonnées : on essaie Lambert 93, puis les
+   coniques CC42/CC43, et on garde celle qui tombe sur la zone. */
+const LIBS = {
+  togeojson:'https://cdn.jsdelivr.net/npm/@tmcw/togeojson@5.8.1/dist/togeojson.umd.js',
+  jszip:'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
+  shp:'https://cdn.jsdelivr.net/npm/shpjs@4.0.4/dist/shp.min.js',
+  dxf:'https://cdn.jsdelivr.net/npm/dxf-parser@1.1.2/dist/dxf-parser.js',
+  proj4:'https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.11.0/proj4.js'
+};
+const charges={};
+const charge = nom => charges[nom] ||= new Promise((ok,ko)=>{
+  const s=document.createElement('script'); s.src=LIBS[nom]; s.onload=ok; s.onerror=()=>ko(new Error('bibliothèque '+nom)); document.head.appendChild(s);
+});
+const COULEURS=['#ff6b1a','#e8178a','#00b3c7','#ffd400','#7c4dff','#3ddc84'];
+const fichiers=[];
+const premierFichier = () => { const f=fichiers.find(f=>vue3d && vue3d.getLayer('f'+f.id+'s')); return f ? 'f'+f.id+'s' : undefined; };
+const dessousDe = () => vue3d.getLayer('plan') ? 'plan' : premierFichier();
+
+async function versGeojson(f){
+  const ext=f.name.toLowerCase().split('.').pop();
+  const xml = t => new DOMParser().parseFromString(t,'text/xml');
+  if(ext==='geojson'||ext==='json') return JSON.parse(await f.text());
+  if(ext==='kml'){ await charge('togeojson'); return toGeoJSON.kml(xml(await f.text())); }
+  if(ext==='gpx'){ await charge('togeojson'); return toGeoJSON.gpx(xml(await f.text())); }
+  if(ext==='kmz'){
+    await charge('jszip'); await charge('togeojson');
+    const zip=await JSZip.loadAsync(f), kml=Object.keys(zip.files).find(n=>n.toLowerCase().endsWith('.kml'));
+    if(!kml) throw new Error('pas de fichier KML dans ce KMZ');
+    return toGeoJSON.kml(xml(await zip.file(kml).async('string')));
+  }
+  if(ext==='zip'){ await charge('shp'); const g=await shp(await f.arrayBuffer()); return Array.isArray(g) ? {type:'FeatureCollection', features:g.flatMap(x=>x.features)} : g; }
+  if(ext==='dxf') return await dxfVersGeojson(await f.text());
+  if(ext==='dwg') throw new Error('DWG');
+  throw new Error('format non reconnu');
+}
+
+async function dxfVersGeojson(texte){
+  await charge('dxf'); await charge('proj4');
+  proj4.defs('EPSG:2154','+proj=lcc +lat_0=46.5 +lon_0=3 +lat_1=49 +lat_2=44 +x_0=700000 +y_0=6600000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs');
+  proj4.defs('EPSG:3942','+proj=lcc +lat_0=42 +lon_0=3 +lat_1=41.25 +lat_2=42.75 +x_0=1700000 +y_0=1200000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs');
+  proj4.defs('EPSG:3943','+proj=lcc +lat_0=43 +lon_0=3 +lat_1=42.25 +lat_2=43.75 +x_0=1700000 +y_0=2200000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs');
+  const dxf=new DxfParser().parseSync(texte), lignes=[], points=[];
+  const arc=(c,r,a0,a1)=>{ const n=48, pts=[]; if(a1<a0) a1+=2*Math.PI; for(let k=0;k<=n;k++){ const a=a0+(a1-a0)*k/n; pts.push([c.x+r*Math.cos(a), c.y+r*Math.sin(a)]); } return pts; };
+  (dxf.entities||[]).forEach(e=>{
+    if(e.type==='LINE' && e.vertices) lignes.push({pts:e.vertices.map(v=>[v.x,v.y]), calque:e.layer});
+    else if((e.type==='LWPOLYLINE'||e.type==='POLYLINE') && e.vertices?.length){ const p=e.vertices.map(v=>[v.x,v.y]); if(e.shape) p.push(p[0]); lignes.push({pts:p, calque:e.layer}); }
+    else if(e.type==='CIRCLE') lignes.push({pts:arc(e.center,e.radius,0,2*Math.PI), calque:e.layer});
+    else if(e.type==='ARC') lignes.push({pts:arc(e.center,e.radius,e.startAngle,e.endAngle), calque:e.layer});
+    else if(e.type==='POINT' && e.position) points.push({p:[e.position.x,e.position.y], calque:e.layer});
+    else if((e.type==='TEXT'||e.type==='MTEXT') && (e.startPoint||e.position)){ const q=e.startPoint||e.position; points.push({p:[q.x,q.y], calque:e.layer, nom:e.text}); }
+  });
+  const tous=[...lignes.flatMap(l=>l.pts), ...points.map(p=>p.p)];
+  if(!tous.length) throw new Error('aucun dessin lisible dans ce DXF');
+  const m=tous.reduce((a,p)=>[a[0]+p[0]/tous.length, a[1]+p[1]/tous.length],[0,0]);
+  // quelle projection met le dessin sur Superbagnères ?
+  const cibles=[['EPSG:2154'],['EPSG:3943'],['EPSG:3942'],['EPSG:4326']];
+  let meilleur=null;
+  cibles.forEach(([crs])=>{
+    const ll = crs==='EPSG:4326' ? m : proj4(crs,'EPSG:4326',m);
+    const d=Math.hypot((ll[0]-0.57)*73, (ll[1]-42.78)*111);   // km
+    if(isFinite(d) && (!meilleur || d<meilleur.d)) meilleur={crs,d};
+  });
+  if(!meilleur || meilleur.d>60) throw new Error('coordonnées du DXF non reconnues (ni Lambert 93, ni CC42/CC43, ni longitude/latitude)');
+  const conv = p => meilleur.crs==='EPSG:4326' ? p : proj4(meilleur.crs,'EPSG:4326',p);
+  return {type:'FeatureCollection', crs_lu:meilleur.crs, features:[
+    ...lignes.map(l=>({type:'Feature', properties:{name:l.calque}, geometry:{type:'LineString', coordinates:l.pts.map(conv)}})),
+    ...points.map(p=>({type:'Feature', properties:{name:p.nom||p.calque}, geometry:{type:'Point', coordinates:conv(p.p)}}))]};
+}
+
+function infoBulle(props){
+  const nom=props?.name||props?.Name||props?.NOM||props?.nom||'', desc=props?.description||'';
+  const esc = t => String(t).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  return nom||desc ? `<b>${esc(nom)}</b>${desc ? '<br>'+esc(typeof desc==='object' ? desc.value||'' : desc) : ''}` : null;
+}
+function ajoute3d(f){
+  if(!pret3d || vue3d.getSource('f'+f.id)) return;
+  vue3d.addSource('f'+f.id, {type:'geojson', data:f.geojson});
+  vue3d.addLayer({id:'f'+f.id+'s', type:'fill', source:'f'+f.id, filter:['==',['geometry-type'],'Polygon'], paint:{'fill-color':f.couleur,'fill-opacity':.2}});
+  vue3d.addLayer({id:'f'+f.id+'l', type:'line', source:'f'+f.id, paint:{'line-color':f.couleur,'line-width':3}});
+  vue3d.addLayer({id:'f'+f.id+'p', type:'circle', source:'f'+f.id, filter:['==',['geometry-type'],'Point'], paint:{'circle-color':f.couleur,'circle-radius':5,'circle-stroke-color':'#fff','circle-stroke-width':1.5}});
+}
+function retire(f){
+  map.removeLayer(f.couche);
+  if(vue3d) ['s','l','p',''].forEach(x=>{ if(x && vue3d.getLayer('f'+f.id+x)) vue3d.removeLayer('f'+f.id+x); });
+  if(vue3d && vue3d.getSource('f'+f.id)) vue3d.removeSource('f'+f.id);
+  fichiers.splice(fichiers.indexOf(f),1); f.puce.remove();
+}
+let numero=0;
+async function ouvre(fic){
+  try{
+    const geojson=await versGeojson(fic);
+    const couleur=COULEURS[numero%COULEURS.length], f={id:++numero, nom:fic.name, geojson, couleur};
+    f.couche=L.geoJSON(geojson,{
+      style:{color:couleur, weight:3, fillOpacity:.15},
+      pointToLayer:(_,ll)=>L.circleMarker(ll,{radius:6,color:'#fff',weight:1.5,fillColor:couleur,fillOpacity:1}),
+      onEachFeature:(ft,c)=>{ const t=infoBulle(ft.properties); if(t) c.bindPopup(t); }
+    }).addTo(map);
+    const b=f.couche.getBounds();
+    if(!b.isValid()) throw new Error('fichier vide');
+    fichiers.push(f); ajoute3d(f);
+    if(en3d) vue3d.fitBounds([[b.getWest(),b.getSouth()],[b.getEast(),b.getNorth()]],{padding:60, pitch:vue3d.getPitch(), maxZoom:17});
+    else map.fitBounds(b,{padding:[40,40], maxZoom:17});
+    f.puce=document.createElement('span'); f.puce.className='puce';
+    f.puce.innerHTML=`<i style="background:${couleur}"></i><span></span><button aria-label="Retirer ce fichier">×</button>`;
+    f.puce.querySelector('span').textContent = fic.name + (geojson.crs_lu ? ` (${geojson.crs_lu==='EPSG:2154'?'Lambert 93':geojson.crs_lu.replace('EPSG:3942','CC42').replace('EPSG:3943','CC43')})` : '');
+    f.puce.querySelector('button').onclick=()=>retire(f);
+    $('fichiers').appendChild(f.puce);
+  }catch(e){
+    alert(e.message==='DWG'
+      ? `« ${fic.name} » est un fichier DWG (AutoCAD) : les navigateurs ne savent pas le lire. Enregistrez-le en DXF (AutoCAD : Fichier > Enregistrer sous > DXF ; gratuit : ODA File Converter ou LibreCAD), puis ajoutez le DXF.`
+      : `Impossible de lire « ${fic.name} » : ${e.message}.`);
+  }
+}
+$('ajout').onclick=()=>$('fichier').click();
+$('fichier').onchange=e=>{ [...e.target.files].forEach(ouvre); e.target.value=''; };
+$('fichier').setAttribute('accept', $('fichier').getAttribute('accept')+',.dwg');
+// glisser-déposer un fichier sur la carte (ordinateur)
+$('view').addEventListener('dragover', e=>{ e.preventDefault(); });
+$('view').addEventListener('drop', e=>{ e.preventDefault(); [...(e.dataTransfer?.files||[])].forEach(ouvre); });
 
 async function demarrer(){
   try{
