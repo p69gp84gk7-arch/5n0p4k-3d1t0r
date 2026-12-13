@@ -34,7 +34,8 @@ gdal.UseExceptions()
 
 RES = 0.6
 BLOC = 2048
-FONDU_BORD = 120.0      # une photo s'estompe sur 120 m près de ses bords
+FONDU_BORD = 30.0       # une photo s'estompe sur 30 m près de ses bords (plus large : image floue
+                        # là où deux photos se mélangent, si elles diffèrent de quelques mètres)
 REDUC = 8               # grille réduite (8 x 0,6 m) pour le choix et l'accord des teintes
 # Zones qui comptent (m Web Mercator)
 LIEUX = {"station": (59500, 5275000, 65500, 5278200),   # plateau de Superbagnères et station
