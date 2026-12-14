@@ -8,7 +8,8 @@ d'au moins 45 cm, sinon 17 (au-delà, l'appli agrandit le niveau 17 : même rend
 
 Le contraste est réglé automatiquement : les 0,5 % de pixels les plus sombres
 deviennent noirs et les 0,5 % les plus clairs blancs, couleur par couleur (ce qui
-retire le voile bleu-vert des photos couleur délavées : 1993, 1998) ; puis les tons
+retire le voile bleu-vert des photos couleur délavées : 1993, 1998 ; les couleurs
+sont ensuite un peu adoucies pour rester naturelles) ; puis les tons
 moyens sont éclaircis ou assombris pour que le gris médian tombe au milieu (MILIEU) ;
 enfin le contraste local est renforcé, secteur par secteur, pour percer le voile de
 brume (détails des forêts et des prairies), à moitié seulement pour rester naturel.
@@ -36,7 +37,8 @@ QUALITE = 70
 ETIREMENT = (0.5, 99.5)   # percentiles ramenés au noir et au blanc
 CONTRASTE_LOCAL = 0.5     # part du contraste local (0 : aucun, 1 : entier)
 SECTEUR = 1500            # taille (pixels) des secteurs du contraste local
-MILIEU = 120          # valeur visée pour le gris médian (sur 255)
+SATURATION = 0.8          # couleurs un peu adoucies après le réglage couleur par couleur (verts moins vifs)
+MILIEU = 132          # valeur visée pour le gris médian (sur 255) : forêts sombres mais détaillées
 GAMMA_LIMITES = (0.6, 1.8)   # correction des tons moyens : < 1 éclaircit, > 1 assombrit
 MOIS = ["janv.", "févr.", "mars", "avril", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 
@@ -103,8 +105,11 @@ def affichage(mosaique, sortie):
         lab = cv2.cvtColor(np.dstack(img), cv2.COLOR_RGB2LAB)
         l = lab[:, :, 0]
         lab[:, :, 0] = cv2.addWeighted(clahe.apply(l), CONTRASTE_LOCAL, l, 1 - CONTRASTE_LOCAL, 0)
-        img = list(np.moveaxis(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), -1, 0))
+        rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB).astype(np.float32)
         del lab
+        gris = rgb @ np.array([0.3, 0.59, 0.11], np.float32)
+        img = [np.clip(gris + SATURATION * (rgb[:, :, k] - gris), 0, 255).astype(np.uint8) for k in range(3)]
+        del rgb, gris
     else:
         g = img[0]
         img = [cv2.addWeighted(clahe.apply(g), CONTRASTE_LOCAL, g, 1 - CONTRASTE_LOCAL, 0)] * 3
