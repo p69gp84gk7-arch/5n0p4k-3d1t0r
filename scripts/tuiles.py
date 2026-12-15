@@ -35,10 +35,10 @@ ZOOM_MIN = 13
 FINESSE_ZOOM_18 = 0.45   # m Web Mercator par pixel de photo
 QUALITE = 70
 ETIREMENT = (0.5, 99.5)   # percentiles ramenés au noir et au blanc
-CONTRASTE_LOCAL = 0.5     # part du contraste local (0 : aucun, 1 : entier)
+CONTRASTE_LOCAL = 0.25    # part du contraste local (0 : aucun, 1 : entier) : léger, pour rester naturel
 SECTEUR = 1500            # taille (pixels) des secteurs du contraste local
 SATURATION = 0.8          # couleurs un peu adoucies après le réglage couleur par couleur (verts moins vifs)
-MILIEU = 132          # valeur visée pour le gris médian (sur 255) : forêts sombres mais détaillées
+MILIEU = 140          # valeur visée pour le gris médian (sur 255) : forêts sombres mais détaillées
 GAMMA_LIMITES = (0.6, 1.8)   # correction des tons moyens : < 1 éclaircit, > 1 assombrit
 MOIS = ["janv.", "févr.", "mars", "avril", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 
