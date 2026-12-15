@@ -45,6 +45,8 @@ GAIN_MIN = 0.01          # ... ou quand une photo n'apporte plus que 1 % des lie
 MARGE_MANUELLE = 500.0   # m au sol autour de l'enveloppe des points placés à la main
 GAMME = (20, 235)        # valeurs visées pour le 1 % le plus sombre et le 1 % le plus clair
 CONTRASTE_MAX = 2.5      # renforcement maximal du contraste d'une année
+TEINTE_LOCALE = 250.0    # m : taille des secteurs où deux photos qui se recouvrent sont accordées
+TEINTE_PORTEE = 1500.0   # m : distance sur laquelle cet accord s'estompe hors du recouvrement
 
 
 class Photo:
@@ -68,6 +70,9 @@ class Photo:
             self.secteurs, self.s_gt = s.GetRasterBand(1).ReadAsArray(), s.GetGeoTransform()
         self.gain = np.ones(nc, np.float32)     # accord des teintes : valeur * gain + decalage
         self.decalage = np.zeros(nc, np.float32)
+        # puis correction locale, variable d'un endroit à l'autre (raccords sans saut de teinte) :
+        # valeur * (1 + champ_gain) + champ_dec, sur la grille réduite de la mosaïque
+        self.champ_gain = self.champ_dec = None
         a = self.alpha.ReadAsArray(buf_xsize=self.w // REDUC, buf_ysize=self.h // REDUC,
                                    resample_alg=gdal.GRIORA_NearestNeighbour) > 0
         # distance au bord de la partie utile (mètres), pour le fondu
@@ -130,6 +135,15 @@ class Photo:
         for k, b in enumerate(self.bandes):
             img[k][sl] = self.ds.GetRasterBand(b).ReadAsArray(x0, y0, x1 - x0, y1 - y0) * self.gain[k] + self.decalage[k]
         alpha[sl] = self.alpha.ReadAsArray(x0, y0, x1 - x0, y1 - y0) > 0
+        if self.champ_gain is not None:
+            o = self.grille   # (x0, y1, pas) de la grille réduite de la mosaïque
+            cx = ((self.x0 + (np.arange(x0, x1) + 0.5) * RES - o[0]) / o[2] - 0.5).astype(np.float32)
+            cy = ((o[1] - (self.y1 - (np.arange(y0, y1) + 0.5) * RES)) / o[2] - 0.5).astype(np.float32)
+            cmx, cmy = np.meshgrid(cx, cy)
+            for k in range(self.nc):
+                g = cv2.remap(self.champ_gain[k], cmx, cmy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                d = cv2.remap(self.champ_dec[k], cmx, cmy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                img[k][sl] = img[k][sl] * (1 + g) + d
         gx = (np.arange(x0, x1) + 0.5) / REDUC - 0.5
         gy = (np.arange(y0, y1) + 0.5) / REDUC - 0.5
         mx, my = np.meshgrid(gx.astype(np.float32), gy.astype(np.float32))
@@ -178,16 +192,24 @@ def choisit(photos, masques, entiers, cibles, imposees):
     return ordre, 1 - reste.sum() / max(1, cibles.sum()), verifiee
 
 
-def accorde_teintes(ordre, images, ref):
-    """Une seule teinte pour toute l'année : chaque photo est ramenée (moyenne et
-    écart-type, par couleur) sur l'ortho 2022 (ref, en gris) là où elle la couvre, puis de
-    l'ortho vers la teinte de la première photo. L'ortho couvre toute la zone : aucune
-    erreur ne s'accumule d'une photo à l'autre (en 1977, accorder chaque photo sur ses
-    voisines, par de minces bandes communes, donnait des blocs très clairs ou très sombres)."""
+def accorde_teintes(ordre, images, ref, grille):
+    """Une seule teinte pour toute l'année, en deux temps.
+    1. Chaque photo est ramenée (moyenne et écart-type, par couleur) sur l'ortho 2022 (ref,
+       en gris) là où elle la couvre, puis de l'ortho vers la teinte de la première photo :
+       aucune erreur ne s'accumule d'une photo à l'autre (1977).
+    2. Une photo n'a pas la même teinte partout (bords plus sombres, voile plus fort d'un
+       côté) : là où elle recouvre les photos déjà posées, sa teinte est accordée sur elles,
+       secteur par secteur (TEINTE_LOCALE), et cette correction s'estompe en s'éloignant
+       du recouvrement (TEINTE_PORTEE). Plus de limite nette entre deux photos (1993, lac)."""
     def vers_ref(v, r):
         a = r.std() / max(v.std(), 1.0)
         return a, r.mean() - a * v.mean()
 
+    def lisse(a, sigma):
+        return cv2.GaussianBlur(a, (0, 0), sigma)
+
+    s_loc = TEINTE_LOCALE / grille[2]
+    s_port = TEINTE_PORTEE / grille[2]
     img1, m1 = images[ordre[0].id]
     pose, masque = np.zeros_like(img1), np.zeros_like(m1)
     for i, p in enumerate(ordre):
@@ -199,6 +221,25 @@ def accorde_teintes(ordre, images, ref):
                 p.gain[k] = np.clip(ap / a1, 0.5, 2.0)
                 p.decalage[k] = (bp - b1) / a1
         corr = img * p.gain[:, None, None] + p.decalage[:, None, None]
+        commun = (m & masque).astype(np.float32)
+        if i and commun.sum() > 200:
+            p.grille = grille
+            p.champ_gain = np.zeros_like(corr)
+            p.champ_dec = np.zeros_like(corr)
+            n = lisse(commun, s_loc) + 1e-6
+            for k in range(p.nc):
+                # statistiques locales des deux côtés, dans le recouvrement seulement
+                mu_c = lisse(corr[k] * commun, s_loc) / n
+                mu_p = lisse(pose[k] * commun, s_loc) / n
+                sd_c = np.sqrt(np.maximum(lisse(corr[k] ** 2 * commun, s_loc) / n - mu_c ** 2, 1.0))
+                sd_p = np.sqrt(np.maximum(lisse(pose[k] ** 2 * commun, s_loc) / n - mu_p ** 2, 1.0))
+                g = np.clip(sd_p / sd_c, 0.7, 1.4) - 1
+                d = mu_p - (1 + g) * mu_c
+                # prolongée hors du recouvrement, en s'estompant
+                poids = lisse(commun, s_port)
+                p.champ_gain[k] = lisse(g * commun, s_port) / (poids + 0.05)
+                p.champ_dec[k] = lisse(d * commun, s_port) / (poids + 0.05)
+                corr[k] = corr[k] * (1 + p.champ_gain[k]) + p.champ_dec[k]
         neuf = m & ~masque
         pose[:, neuf] = corr[:, neuf]
         masque |= m
@@ -206,9 +247,12 @@ def accorde_teintes(ordre, images, ref):
     bas, haut = np.percentile(pose.mean(axis=0)[masque], [1, 99])
     g = min(CONTRASTE_MAX, (GAMME[1] - GAMME[0]) / max(haut - bas, 1.0))
     if g > 1.05:
+        c = GAMME[0] - bas * g
         for p in ordre:
             p.gain *= g
-            p.decalage = p.decalage * g + GAMME[0] - bas * g
+            p.decalage = p.decalage * g + c
+            if p.champ_gain is not None:
+                p.champ_dec = p.champ_dec * g - c * p.champ_gain
 
 
 def main():
@@ -242,7 +286,7 @@ def main():
     ordre, couverture, verifiee = choisit(photos, masques, entiers, cibles, imposees)
     o = gdal.Warp("", str(REFERENCE / "ortho2022.tif"), format="MEM", outputBounds=bornes,
                   width=wr, height=hr, resampleAlg="average").ReadAsArray().astype(np.float32)
-    accorde_teintes(ordre, images, 0.3 * o[0] + 0.59 * o[1] + 0.11 * o[2])
+    accorde_teintes(ordre, images, 0.3 * o[0] + 0.59 * o[1] + 0.11 * o[2], (bornes[0], bornes[3], REDUC * RES))
     print(f"{len(ordre)} photos retenues (station et Luchon couverts à {couverture:.0%}) :",
           ", ".join(p.numero + (" (à la main)" if p.manuel else " (choisie)" if p.numero in imposees else "")
                     for p in ordre))
