@@ -154,6 +154,31 @@ class Photo:
         return img, alpha, bord, fiable, zone
 
 
+def partage_zones(manuelles):
+    """Deux photos placées à la main qui se recouvrent : à chaque endroit, celle qui le voit
+    le plus loin de son bord (le plus près de son centre, là où une photo est la plus nette et
+    la moins voilée) passe devant ; l'autre lui laisse la place (1993 : la 2040, voilée à son
+    bord au-dessus du lac, et la 2080)."""
+    pas = RES * REDUC
+
+    def sur_grille(q, xs, ys, a):
+        ix = np.floor((xs - q.x0) / pas).astype(int)
+        iy = np.floor((q.y1 - ys) / pas).astype(int)
+        ok = (ix >= 0) & (ix < a.shape[1]) & (iy >= 0) & (iy < a.shape[0])
+        v = np.zeros(xs.shape, a.dtype)
+        v[ok] = a[iy[ok], ix[ok]]
+        return v
+
+    for p in manuelles:
+        h, w = p.zone_manuelle.shape
+        xs, ys = np.meshgrid(p.x0 + (np.arange(w) + 0.5) * pas, p.y1 - (np.arange(h) + 0.5) * pas)
+        cede = np.zeros((h, w), bool)
+        for q in manuelles:
+            if q is not p:
+                cede |= sur_grille(q, xs, ys, q.zone_manuelle) & (sur_grille(q, xs, ys, q.bord) > p.bord)
+        p.zone_manuelle = p.zone_manuelle & ~cede
+
+
 def priorites(date):
     """Numéros de photos choisis à la main pour cette date (placer/priorites.json)."""
     f = DEPOT / "placer" / "priorites.json"
@@ -313,6 +338,7 @@ def main():
     # de la plus prioritaire à la moins prioritaire : photos placées à la main (près de leurs
     # points), puis chaque photo là où elle est bien placée, puis là où elle semble décalée,
     # et enfin les photos placées à la main loin de leurs points
+    partage_zones([p for p in ordre if p.manuel])
     for p in ordre:
         p.masques_doux()
     couches = ([(p, "points") for p in ordre if p.manuel]
