@@ -1,11 +1,14 @@
 photo,verdict,ecart_median_m,ecart_90pc_m,points_controle,zones_controlees,telechargement_ign
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0255,mal recalée,6.78,13.61,99,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0255.tif
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0256,mal recalée,7.89,13.02,123,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0256.tif
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0257,mal recalée,8.28,13.26,71,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0257.tif
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0258,mal recalée,8.57,13.32,67,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0258.tif
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0259,mal recalée,6.13,13.82,44,7,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0259.tif
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0265,ok,1.87,4.06,1307,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0265.tif
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0266,ok,2.2,5.75,719,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0266.tif
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0267,ok,1.88,5.2,665,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0267.tif
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0268,ok,1.63,4.25,1768,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0268.tif
-IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0269,mal recalée,7.37,13.09,131,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0269.tif
+IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0256,mal recalée,7.12,13.56,132,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0256.tif
+IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0257,mal recalée,7.4,13.74,61,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0257.tif
+IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0258,mal recalée,8.07,13.19,51,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0258.tif
+IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0259,mal recalée,7.63,13.4,51,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0259.tif
+IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0265,ok,1.86,4.08,1354,8,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0265.tif
+IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0266,ok,1.93,5.04,708,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0266.tif
+IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0267,ok,2.13,6.52,669,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0267.tif
+IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0268,ok,1.67,4.35,1830,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0268.tif
+IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0269,mal recalée,6.88,11.38,98,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-04__C1744-0011_1988_FD65_0269.tif
+IGNF_PVA_1-0__1989-07-18__C1744-0011_1988_FD65_0304,ok,1.67,4.63,2690,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-18__C1744-0011_1988_FD65_0304.tif
+IGNF_PVA_1-0__1989-07-18__C1744-0011_1988_FD65_0305,ok,1.78,5.08,4135,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-18__C1744-0011_1988_FD65_0305.tif
+IGNF_PVA_1-0__1989-07-18__C1744-0011_1988_FD65_0306,ok,1.48,4.27,5964,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-18__C1744-0011_1988_FD65_0306.tif
+IGNF_PVA_1-0__1989-07-18__C1744-0011_1988_FD65_0351,mal recalée,8.29,15.34,125,9,https://data.geopf.fr/telechargement/download/pva/1744-0011/IGNF_PVA_1-0__1989-07-18__C1744-0011_1988_FD65_0351.tif
