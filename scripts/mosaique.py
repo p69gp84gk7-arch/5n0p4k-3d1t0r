@@ -43,6 +43,9 @@ LIEUX = {"station": (59500, 5275000, 65500, 5278200),   # plateau de Superbagnè
 COUVERTURE_VISEE = 0.98  # on arrête d'ajouter des photos quand les lieux sont couverts à 98 %
 GAIN_MIN = 0.01          # ... ou quand une photo n'apporte plus que 1 % des lieux
 MARGE_MANUELLE = 500.0   # m au sol autour de l'enveloppe des points placés à la main
+BORD_MIN = 400.0         # m : bord d'une photo placée à la main laissé à une photo plus centrée
+MARGE_BORD = 250.0       # m : marge de chaque photo (repères de l'appareil, voile), utilisée seulement
+                         # si aucune autre photo ne couvre l'endroit (1989 : rond noir au bord)
 GAMME = (20, 235)        # valeurs visées pour le 1 % le plus sombre et le 1 % le plus clair
 CONTRASTE_MAX = 2.5      # renforcement maximal du contraste d'une année
 TEINTE_LOCALE = 150.0    # m : taille des secteurs où deux photos qui se recouvrent sont accordées
@@ -119,6 +122,8 @@ class Photo:
         gy0 = self.y1 - (np.arange(self.bord.shape[0]) + 0.5) * RES * REDUC
         self.fiable_doux = self._doux(self.fiable(gx0, gy0))
         self.zone_doux = self._doux(self.zone_manuelle) if self.zone_manuelle is not None else None
+        self.centre_doux = self._doux(self.centre) if getattr(self, "centre", None) is not None \
+            else np.ones_like(self.bord)
 
     def fenetre(self, bx0, by1, bw, bh):
         """Le morceau de la photo qui tombe dans le bloc, teinte accordée (ou None)."""
@@ -130,7 +135,7 @@ class Photo:
             return None
         img = np.zeros((self.nc, bh, bw), np.float32)
         alpha = np.zeros((bh, bw), bool)
-        bord, fiable, zone = (np.zeros((bh, bw), np.float32) for _ in range(3))
+        bord, fiable, zone, centre = (np.zeros((bh, bw), np.float32) for _ in range(4))
         sl = (slice(y0 - oy, y1 - oy), slice(x0 - ox, x1 - ox))
         for k, b in enumerate(self.bandes):
             img[k][sl] = self.ds.GetRasterBand(b).ReadAsArray(x0, y0, x1 - x0, y1 - y0) * self.gain[k] + self.decalage[k]
@@ -151,32 +156,44 @@ class Photo:
         fiable[sl] = cv2.remap(self.fiable_doux, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         if self.zone_doux is not None:
             zone[sl] = cv2.remap(self.zone_doux, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        return img, alpha, bord, fiable, zone
+        centre[sl] = cv2.remap(self.centre_doux, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return img, alpha, bord, fiable, zone, centre
 
 
-def partage_zones(manuelles):
-    """Deux photos placées à la main qui se recouvrent : à chaque endroit, celle qui le voit
-    le plus loin de son bord (le plus près de son centre, là où une photo est la plus nette et
-    la moins voilée) passe devant ; l'autre lui laisse la place (1993 : la 2040, voilée à son
-    bord au-dessus du lac, et la 2080)."""
+def sur_grille(q, xs, ys, a):
+    """Valeurs de la grille réduite de la photo q (tableau a) aux points (xs, ys), 0 hors de q."""
     pas = RES * REDUC
+    ix = np.floor((xs - q.x0) / pas).astype(int)
+    iy = np.floor((q.y1 - ys) / pas).astype(int)
+    ok = (ix >= 0) & (ix < a.shape[1]) & (iy >= 0) & (iy < a.shape[0])
+    v = np.zeros(xs.shape, a.dtype)
+    v[ok] = a[iy[ok], ix[ok]]
+    return v
 
-    def sur_grille(q, xs, ys, a):
-        ix = np.floor((xs - q.x0) / pas).astype(int)
-        iy = np.floor((q.y1 - ys) / pas).astype(int)
-        ok = (ix >= 0) & (ix < a.shape[1]) & (iy >= 0) & (iy < a.shape[0])
-        v = np.zeros(xs.shape, a.dtype)
-        v[ok] = a[iy[ok], ix[ok]]
-        return v
 
-    for p in manuelles:
-        h, w = p.zone_manuelle.shape
+def partage_zones(ordre):
+    """À chaque endroit, la photo qui le voit le plus loin de son bord (le plus près de son
+    centre) passe devant : c'est là qu'une photo est la plus nette et la moins voilée, et
+    ses bords portent les repères de l'appareil photo (ronds noirs : 1989).
+    - entre deux photos placées à la main : la plus centrée garde la zone de ses points
+      (1993 : la 2040, voilée à son bord au-dessus du lac, laisse la place à la 2080) ;
+    - une photo placée à la main laisse aussi son bord (moins de BORD_MIN) à une autre photo
+      plus centrée à cet endroit ;
+    - entre les autres photos : masque « centre », le plus centré devant."""
+    pas = RES * REDUC
+    for p in ordre:
+        h, w = p.bord.shape
         xs, ys = np.meshgrid(p.x0 + (np.arange(w) + 0.5) * pas, p.y1 - (np.arange(h) + 0.5) * pas)
-        cede = np.zeros((h, w), bool)
-        for q in manuelles:
-            if q is not p:
-                cede |= sur_grille(q, xs, ys, q.zone_manuelle) & (sur_grille(q, xs, ys, q.bord) > p.bord)
-        p.zone_manuelle = p.zone_manuelle & ~cede
+        mieux = [sur_grille(q, xs, ys, q.bord) > p.bord for q in ordre if q is not p]
+        p.centre = ~np.any(mieux, axis=0) if mieux else np.ones((h, w), bool)
+        if p.manuel:
+            cede = np.zeros((h, w), bool)
+            for q, m in zip([q for q in ordre if q is not p], mieux):
+                if q.manuel:
+                    cede |= sur_grille(q, xs, ys, q.zone_manuelle) & m
+                else:
+                    cede |= m & (p.bord < BORD_MIN)
+            p.zone_manuelle = p.zone_manuelle & ~cede
 
 
 def priorites(date):
@@ -311,7 +328,12 @@ def main():
     images = {p.id: p.reduite(bornes, wr, hr) for p in photos}
     masques = {p.id: images[p.id][1] & p.fiable(gx, gy) for p in photos}   # bien placé seulement
     imposees = priorites(date)
-    entiers = {p.id: images[p.id][1] for p in photos}
+    # le choix compte les photos sans leur marge : il en prend une autre pour couvrir les bords
+    marge = int(round(MARGE_BORD / (REDUC * RES)))
+    noyau = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * marge + 1, 2 * marge + 1))
+    sans_marge = {p.id: cv2.erode(images[p.id][1].astype(np.uint8), noyau) > 0 for p in photos}
+    masques = {p.id: masques[p.id] & sans_marge[p.id] for p in photos}
+    entiers = sans_marge
     ordre, couverture, verifiee = choisit(photos, masques, entiers, cibles, imposees)
     o = gdal.Warp("", str(REFERENCE / "ortho2022.tif"), format="MEM", outputBounds=bornes,
                   width=wr, height=hr, resampleAlg="average").ReadAsArray().astype(np.float32)
@@ -338,13 +360,15 @@ def main():
     # de la plus prioritaire à la moins prioritaire : photos placées à la main (près de leurs
     # points), puis chaque photo là où elle est bien placée, puis là où elle semble décalée,
     # et enfin les photos placées à la main loin de leurs points
-    partage_zones([p for p in ordre if p.manuel])
+    partage_zones(ordre)
     for p in ordre:
         p.masques_doux()
     couches = ([(p, "points") for p in ordre if p.manuel]
+               + [(p, "centre") for p in ordre if not p.manuel]
                + [(p, "fiable") for p in ordre if not p.manuel]
                + [(p, "decale") for p in ordre if not p.manuel]
-               + [(p, "loin") for p in ordre if p.manuel])
+               + [(p, "loin") for p in ordre if p.manuel]
+               + [(p, "marge") for p in ordre])
     for by in range(0, hauteur, BLOC):
         for bx in range(0, largeur, BLOC):
             bw, bh = min(BLOC, largeur - bx), min(BLOC, hauteur - by)
@@ -360,8 +384,11 @@ def main():
                 f = p.fenetre(X0, Y1, bw, bh)
                 if f is None or not f[1].any():
                     continue
-                img, alpha, bord, fiable, zone = f
-                m = {"points": zone, "loin": 1 - zone, "fiable": fiable, "decale": 1 - fiable}[quoi]
+                img, alpha, bord, fiable, zone, centre = f
+                m = {"points": zone, "loin": 1 - zone, "centre": fiable * centre, "fiable": fiable,
+                     "decale": 1 - fiable, "marge": 1}[quoi]
+                if quoi != "marge":   # hors de la marge du bord (voir MARGE_BORD)
+                    m = m * np.clip((bord - MARGE_BORD) / FONDU_BORD, 0, 1)
                 w = np.clip(bord / FONDU_BORD, 0.02, 1) * alpha * m
                 res = res * (1 - w) + img * w
                 couvert = couvert * (1 - w) + w
