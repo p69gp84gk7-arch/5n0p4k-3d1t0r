@@ -45,7 +45,7 @@ GAIN_MIN = 0.01          # ... ou quand une photo n'apporte plus que 1 % des lie
 MARGE_MANUELLE = 500.0   # m au sol autour de l'enveloppe des points placés à la main
 GAMME = (20, 235)        # valeurs visées pour le 1 % le plus sombre et le 1 % le plus clair
 CONTRASTE_MAX = 2.5      # renforcement maximal du contraste d'une année
-TEINTE_LOCALE = 250.0    # m : taille des secteurs où deux photos qui se recouvrent sont accordées
+TEINTE_LOCALE = 150.0    # m : taille des secteurs où deux photos qui se recouvrent sont accordées
 TEINTE_PORTEE = 1500.0   # m : distance sur laquelle cet accord s'estompe hors du recouvrement
 
 
@@ -233,12 +233,16 @@ def accorde_teintes(ordre, images, ref, grille):
                 mu_p = lisse(pose[k] * commun, s_loc) / n
                 sd_c = np.sqrt(np.maximum(lisse(corr[k] ** 2 * commun, s_loc) / n - mu_c ** 2, 1.0))
                 sd_p = np.sqrt(np.maximum(lisse(pose[k] ** 2 * commun, s_loc) / n - mu_p ** 2, 1.0))
-                g = np.clip(sd_p / sd_c, 0.7, 1.4) - 1
+                g = np.clip(sd_p / sd_c, 0.5, 2.0) - 1
                 d = mu_p - (1 + g) * mu_c
-                # prolongée hors du recouvrement, en s'estompant
+                # dans le recouvrement : la correction locale telle quelle (jusqu'au raccord) ;
+                # au-delà : prolongée en s'estompant
+                dedans = np.clip(n * 2 - 1, 0, 1)
                 poids = lisse(commun, s_port)
-                p.champ_gain[k] = lisse(g * commun, s_port) / (poids + 0.05)
-                p.champ_dec[k] = lisse(d * commun, s_port) / (poids + 0.05)
+                g_loin = lisse(g * commun, s_port) / (poids + 0.02)
+                d_loin = lisse(d * commun, s_port) / (poids + 0.02)
+                p.champ_gain[k] = dedans * g + (1 - dedans) * g_loin
+                p.champ_dec[k] = dedans * d + (1 - dedans) * d_loin
                 corr[k] = corr[k] * (1 + p.champ_gain[k]) + p.champ_dec[k]
         neuf = m & ~masque
         pose[:, neuf] = corr[:, neuf]
