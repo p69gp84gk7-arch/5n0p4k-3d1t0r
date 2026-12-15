@@ -43,8 +43,13 @@ LIEUX = {"station": (59500, 5275000, 65500, 5278200),   # plateau de Superbagnè
 COUVERTURE_VISEE = 0.98  # on arrête d'ajouter des photos quand les lieux sont couverts à 98 %
 GAIN_MIN = 0.01          # ... ou quand une photo n'apporte plus que 1 % des lieux
 MARGE_MANUELLE = 500.0   # m au sol autour de l'enveloppe des points placés à la main
+BORD_MIN = 400.0         # m : bord d'une photo placée à la main laissé à une photo plus centrée
+MARGE_BORD = 250.0       # m : marge de chaque photo (repères de l'appareil, voile), utilisée seulement
+                         # si aucune autre photo ne couvre l'endroit (1989 : rond noir au bord)
 GAMME = (20, 235)        # valeurs visées pour le 1 % le plus sombre et le 1 % le plus clair
 CONTRASTE_MAX = 2.5      # renforcement maximal du contraste d'une année
+TEINTE_LOCALE = 150.0    # m : taille des secteurs où deux photos qui se recouvrent sont accordées
+TEINTE_PORTEE = 1500.0   # m : distance sur laquelle cet accord s'estompe hors du recouvrement
 
 
 class Photo:
@@ -68,6 +73,9 @@ class Photo:
             self.secteurs, self.s_gt = s.GetRasterBand(1).ReadAsArray(), s.GetGeoTransform()
         self.gain = np.ones(nc, np.float32)     # accord des teintes : valeur * gain + decalage
         self.decalage = np.zeros(nc, np.float32)
+        # puis correction locale, variable d'un endroit à l'autre (raccords sans saut de teinte) :
+        # valeur * (1 + champ_gain) + champ_dec, sur la grille réduite de la mosaïque
+        self.champ_gain = self.champ_dec = None
         a = self.alpha.ReadAsArray(buf_xsize=self.w // REDUC, buf_ysize=self.h // REDUC,
                                    resample_alg=gdal.GRIORA_NearestNeighbour) > 0
         # distance au bord de la partie utile (mètres), pour le fondu
@@ -114,6 +122,8 @@ class Photo:
         gy0 = self.y1 - (np.arange(self.bord.shape[0]) + 0.5) * RES * REDUC
         self.fiable_doux = self._doux(self.fiable(gx0, gy0))
         self.zone_doux = self._doux(self.zone_manuelle) if self.zone_manuelle is not None else None
+        self.centre_doux = self._doux(self.centre) if getattr(self, "centre", None) is not None \
+            else np.ones_like(self.bord)
 
     def fenetre(self, bx0, by1, bw, bh):
         """Le morceau de la photo qui tombe dans le bloc, teinte accordée (ou None)."""
@@ -125,11 +135,20 @@ class Photo:
             return None
         img = np.zeros((self.nc, bh, bw), np.float32)
         alpha = np.zeros((bh, bw), bool)
-        bord, fiable, zone = (np.zeros((bh, bw), np.float32) for _ in range(3))
+        bord, fiable, zone, centre = (np.zeros((bh, bw), np.float32) for _ in range(4))
         sl = (slice(y0 - oy, y1 - oy), slice(x0 - ox, x1 - ox))
         for k, b in enumerate(self.bandes):
             img[k][sl] = self.ds.GetRasterBand(b).ReadAsArray(x0, y0, x1 - x0, y1 - y0) * self.gain[k] + self.decalage[k]
         alpha[sl] = self.alpha.ReadAsArray(x0, y0, x1 - x0, y1 - y0) > 0
+        if self.champ_gain is not None:
+            o = self.grille   # (x0, y1, pas) de la grille réduite de la mosaïque
+            cx = ((self.x0 + (np.arange(x0, x1) + 0.5) * RES - o[0]) / o[2] - 0.5).astype(np.float32)
+            cy = ((o[1] - (self.y1 - (np.arange(y0, y1) + 0.5) * RES)) / o[2] - 0.5).astype(np.float32)
+            cmx, cmy = np.meshgrid(cx, cy)
+            for k in range(self.nc):
+                g = cv2.remap(self.champ_gain[k], cmx, cmy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                d = cv2.remap(self.champ_dec[k], cmx, cmy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                img[k][sl] = img[k][sl] * (1 + g) + d
         gx = (np.arange(x0, x1) + 0.5) / REDUC - 0.5
         gy = (np.arange(y0, y1) + 0.5) / REDUC - 0.5
         mx, my = np.meshgrid(gx.astype(np.float32), gy.astype(np.float32))
@@ -137,7 +156,44 @@ class Photo:
         fiable[sl] = cv2.remap(self.fiable_doux, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         if self.zone_doux is not None:
             zone[sl] = cv2.remap(self.zone_doux, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        return img, alpha, bord, fiable, zone
+        centre[sl] = cv2.remap(self.centre_doux, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return img, alpha, bord, fiable, zone, centre
+
+
+def sur_grille(q, xs, ys, a):
+    """Valeurs de la grille réduite de la photo q (tableau a) aux points (xs, ys), 0 hors de q."""
+    pas = RES * REDUC
+    ix = np.floor((xs - q.x0) / pas).astype(int)
+    iy = np.floor((q.y1 - ys) / pas).astype(int)
+    ok = (ix >= 0) & (ix < a.shape[1]) & (iy >= 0) & (iy < a.shape[0])
+    v = np.zeros(xs.shape, a.dtype)
+    v[ok] = a[iy[ok], ix[ok]]
+    return v
+
+
+def partage_zones(ordre):
+    """À chaque endroit, la photo qui le voit le plus loin de son bord (le plus près de son
+    centre) passe devant : c'est là qu'une photo est la plus nette et la moins voilée, et
+    ses bords portent les repères de l'appareil photo (ronds noirs : 1989).
+    - entre deux photos placées à la main : la plus centrée garde la zone de ses points
+      (1993 : la 2040, voilée à son bord au-dessus du lac, laisse la place à la 2080) ;
+    - une photo placée à la main laisse aussi son bord (moins de BORD_MIN) à une autre photo
+      plus centrée à cet endroit ;
+    - entre les autres photos : masque « centre », le plus centré devant."""
+    pas = RES * REDUC
+    for p in ordre:
+        h, w = p.bord.shape
+        xs, ys = np.meshgrid(p.x0 + (np.arange(w) + 0.5) * pas, p.y1 - (np.arange(h) + 0.5) * pas)
+        mieux = [sur_grille(q, xs, ys, q.bord) > p.bord for q in ordre if q is not p]
+        p.centre = ~np.any(mieux, axis=0) if mieux else np.ones((h, w), bool)
+        if p.manuel:
+            cede = np.zeros((h, w), bool)
+            for q, m in zip([q for q in ordre if q is not p], mieux):
+                if q.manuel:
+                    cede |= sur_grille(q, xs, ys, q.zone_manuelle) & m
+                else:
+                    cede |= m & (p.bord < BORD_MIN)
+            p.zone_manuelle = p.zone_manuelle & ~cede
 
 
 def priorites(date):
@@ -178,16 +234,24 @@ def choisit(photos, masques, entiers, cibles, imposees):
     return ordre, 1 - reste.sum() / max(1, cibles.sum()), verifiee
 
 
-def accorde_teintes(ordre, images, ref):
-    """Une seule teinte pour toute l'année : chaque photo est ramenée (moyenne et
-    écart-type, par couleur) sur l'ortho 2022 (ref, en gris) là où elle la couvre, puis de
-    l'ortho vers la teinte de la première photo. L'ortho couvre toute la zone : aucune
-    erreur ne s'accumule d'une photo à l'autre (en 1977, accorder chaque photo sur ses
-    voisines, par de minces bandes communes, donnait des blocs très clairs ou très sombres)."""
+def accorde_teintes(ordre, images, ref, grille):
+    """Une seule teinte pour toute l'année, en deux temps.
+    1. Chaque photo est ramenée (moyenne et écart-type, par couleur) sur l'ortho 2022 (ref,
+       en gris) là où elle la couvre, puis de l'ortho vers la teinte de la première photo :
+       aucune erreur ne s'accumule d'une photo à l'autre (1977).
+    2. Une photo n'a pas la même teinte partout (bords plus sombres, voile plus fort d'un
+       côté) : là où elle recouvre les photos déjà posées, sa teinte est accordée sur elles,
+       secteur par secteur (TEINTE_LOCALE), et cette correction s'estompe en s'éloignant
+       du recouvrement (TEINTE_PORTEE). Plus de limite nette entre deux photos (1993, lac)."""
     def vers_ref(v, r):
         a = r.std() / max(v.std(), 1.0)
         return a, r.mean() - a * v.mean()
 
+    def lisse(a, sigma):
+        return cv2.GaussianBlur(a, (0, 0), sigma)
+
+    s_loc = TEINTE_LOCALE / grille[2]
+    s_port = TEINTE_PORTEE / grille[2]
     img1, m1 = images[ordre[0].id]
     pose, masque = np.zeros_like(img1), np.zeros_like(m1)
     for i, p in enumerate(ordre):
@@ -199,6 +263,29 @@ def accorde_teintes(ordre, images, ref):
                 p.gain[k] = np.clip(ap / a1, 0.5, 2.0)
                 p.decalage[k] = (bp - b1) / a1
         corr = img * p.gain[:, None, None] + p.decalage[:, None, None]
+        commun = (m & masque).astype(np.float32)
+        if i and commun.sum() > 200:
+            p.grille = grille
+            p.champ_gain = np.zeros_like(corr)
+            p.champ_dec = np.zeros_like(corr)
+            n = lisse(commun, s_loc) + 1e-6
+            for k in range(p.nc):
+                # statistiques locales des deux côtés, dans le recouvrement seulement
+                mu_c = lisse(corr[k] * commun, s_loc) / n
+                mu_p = lisse(pose[k] * commun, s_loc) / n
+                sd_c = np.sqrt(np.maximum(lisse(corr[k] ** 2 * commun, s_loc) / n - mu_c ** 2, 1.0))
+                sd_p = np.sqrt(np.maximum(lisse(pose[k] ** 2 * commun, s_loc) / n - mu_p ** 2, 1.0))
+                g = np.clip(sd_p / sd_c, 0.5, 2.0) - 1
+                d = mu_p - (1 + g) * mu_c
+                # dans le recouvrement : la correction locale telle quelle (jusqu'au raccord) ;
+                # au-delà : prolongée en s'estompant
+                dedans = np.clip(n * 2 - 1, 0, 1)
+                poids = lisse(commun, s_port)
+                g_loin = lisse(g * commun, s_port) / (poids + 0.02)
+                d_loin = lisse(d * commun, s_port) / (poids + 0.02)
+                p.champ_gain[k] = dedans * g + (1 - dedans) * g_loin
+                p.champ_dec[k] = dedans * d + (1 - dedans) * d_loin
+                corr[k] = corr[k] * (1 + p.champ_gain[k]) + p.champ_dec[k]
         neuf = m & ~masque
         pose[:, neuf] = corr[:, neuf]
         masque |= m
@@ -206,9 +293,12 @@ def accorde_teintes(ordre, images, ref):
     bas, haut = np.percentile(pose.mean(axis=0)[masque], [1, 99])
     g = min(CONTRASTE_MAX, (GAMME[1] - GAMME[0]) / max(haut - bas, 1.0))
     if g > 1.05:
+        c = GAMME[0] - bas * g
         for p in ordre:
             p.gain *= g
-            p.decalage = p.decalage * g + GAMME[0] - bas * g
+            p.decalage = p.decalage * g + c
+            if p.champ_gain is not None:
+                p.champ_dec = p.champ_dec * g - c * p.champ_gain
 
 
 def main():
@@ -238,11 +328,16 @@ def main():
     images = {p.id: p.reduite(bornes, wr, hr) for p in photos}
     masques = {p.id: images[p.id][1] & p.fiable(gx, gy) for p in photos}   # bien placé seulement
     imposees = priorites(date)
-    entiers = {p.id: images[p.id][1] for p in photos}
+    # le choix compte les photos sans leur marge : il en prend une autre pour couvrir les bords
+    marge = int(round(MARGE_BORD / (REDUC * RES)))
+    noyau = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * marge + 1, 2 * marge + 1))
+    sans_marge = {p.id: cv2.erode(images[p.id][1].astype(np.uint8), noyau) > 0 for p in photos}
+    masques = {p.id: masques[p.id] & sans_marge[p.id] for p in photos}
+    entiers = sans_marge
     ordre, couverture, verifiee = choisit(photos, masques, entiers, cibles, imposees)
     o = gdal.Warp("", str(REFERENCE / "ortho2022.tif"), format="MEM", outputBounds=bornes,
                   width=wr, height=hr, resampleAlg="average").ReadAsArray().astype(np.float32)
-    accorde_teintes(ordre, images, 0.3 * o[0] + 0.59 * o[1] + 0.11 * o[2])
+    accorde_teintes(ordre, images, 0.3 * o[0] + 0.59 * o[1] + 0.11 * o[2], (bornes[0], bornes[3], REDUC * RES))
     print(f"{len(ordre)} photos retenues (station et Luchon couverts à {couverture:.0%}) :",
           ", ".join(p.numero + (" (à la main)" if p.manuel else " (choisie)" if p.numero in imposees else "")
                     for p in ordre))
@@ -265,12 +360,15 @@ def main():
     # de la plus prioritaire à la moins prioritaire : photos placées à la main (près de leurs
     # points), puis chaque photo là où elle est bien placée, puis là où elle semble décalée,
     # et enfin les photos placées à la main loin de leurs points
+    partage_zones(ordre)
     for p in ordre:
         p.masques_doux()
     couches = ([(p, "points") for p in ordre if p.manuel]
+               + [(p, "centre") for p in ordre if not p.manuel]
                + [(p, "fiable") for p in ordre if not p.manuel]
                + [(p, "decale") for p in ordre if not p.manuel]
-               + [(p, "loin") for p in ordre if p.manuel])
+               + [(p, "loin") for p in ordre if p.manuel]
+               + [(p, "marge") for p in ordre])
     for by in range(0, hauteur, BLOC):
         for bx in range(0, largeur, BLOC):
             bw, bh = min(BLOC, largeur - bx), min(BLOC, hauteur - by)
@@ -286,8 +384,11 @@ def main():
                 f = p.fenetre(X0, Y1, bw, bh)
                 if f is None or not f[1].any():
                     continue
-                img, alpha, bord, fiable, zone = f
-                m = {"points": zone, "loin": 1 - zone, "fiable": fiable, "decale": 1 - fiable}[quoi]
+                img, alpha, bord, fiable, zone, centre = f
+                m = {"points": zone, "loin": 1 - zone, "centre": fiable * centre, "fiable": fiable,
+                     "decale": 1 - fiable, "marge": 1}[quoi]
+                if quoi != "marge":   # hors de la marge du bord (voir MARGE_BORD)
+                    m = m * np.clip((bord - MARGE_BORD) / FONDU_BORD, 0, 1)
                 w = np.clip(bord / FONDU_BORD, 0.02, 1) * alpha * m
                 res = res * (1 - w) + img * w
                 couvert = couvert * (1 - w) + w

@@ -35,10 +35,10 @@ ZOOM_MIN = 13
 FINESSE_ZOOM_18 = 0.45   # m Web Mercator par pixel de photo
 QUALITE = 70
 ETIREMENT = (0.5, 99.5)   # percentiles ramenés au noir et au blanc
-CONTRASTE_LOCAL = 0.5     # part du contraste local (0 : aucun, 1 : entier)
+CONTRASTE_LOCAL = 0.25    # part du contraste local (0 : aucun, 1 : entier) : léger, pour rester naturel
 SECTEUR = 1500            # taille (pixels) des secteurs du contraste local
 SATURATION = 0.8          # couleurs un peu adoucies après le réglage couleur par couleur (verts moins vifs)
-MILIEU = 132          # valeur visée pour le gris médian (sur 255) : forêts sombres mais détaillées
+MILIEU = 140          # valeur visée pour le gris médian (sur 255) : forêts sombres mais détaillées
 GAMMA_LIMITES = (0.6, 1.8)   # correction des tons moyens : < 1 éclaircit, > 1 assombrit
 MOIS = ["janv.", "févr.", "mars", "avril", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 
@@ -80,7 +80,8 @@ def ajoute_a_la_liste(date):
 
 def affichage(mosaique, sortie):
     """Image prête pour le site (rouge, vert, bleu, transparence) : contraste réglé
-    couleur par couleur, tons moyens au milieu, contraste local renforcé."""
+    couleur par couleur, tons moyens au milieu, contraste local renforcé. Économe en
+    mémoire : réglages par tables de correspondance (images de 8 bits), couleurs par bandes."""
     ds = gdal.Open(str(mosaique))
     couleur = nb_couleurs(ds) == 3
     bandes = [ds.GetRasterBand(b).ReadAsArray() for b in ((1, 2, 3) if couleur else (1,))]
@@ -90,39 +91,41 @@ def affichage(mosaique, sortie):
     utile = alpha > 0
     pas = max(1, int(np.sqrt(utile.sum() / 4e6)))        # échantillon pour les percentiles
     ech = utile[::pas, ::pas]
-    norm = []
-    for b in bandes:
-        bas, haut = (float(v) for v in np.percentile(b[::pas, ::pas][ech], ETIREMENT))
-        norm.append(np.clip((b.astype(np.float32) - bas) / max(haut - bas, 1.0), 0, 1))
-    lum = (0.3 * norm[0] + 0.59 * norm[1] + 0.11 * norm[2]) if couleur else norm[0]
-    median = float(np.clip(np.median(lum[::pas, ::pas][ech]), 0.05, 0.95))
-    gamma = float(np.clip(np.log(MILIEU / 255) / np.log(median), *GAMMA_LIMITES))
-    img = [(np.power(n, gamma) * 255).astype(np.uint8) for n in norm]
-    del norm, lum
+    limites = [tuple(float(v) for v in np.percentile(b[::pas, ::pas][ech], ETIREMENT)) for b in bandes]
+    norme = lambda k: np.clip((np.arange(256, dtype=np.float32) - limites[k][0]) / max(limites[k][1] - limites[k][0], 1.0), 0, 1)
+    poids = (0.3, 0.59, 0.11) if couleur else (1.0,)
+    lum = sum(w * norme(k)[bandes[k][::pas, ::pas][ech]] for k, w in enumerate(poids))
+    gamma = float(np.clip(np.log(MILIEU / 255) / np.log(float(np.clip(np.median(lum), 0.05, 0.95))), *GAMMA_LIMITES))
+    for k in range(len(bandes)):     # contraste et tons moyens : une table de 256 valeurs par couleur
+        table = (np.power(norme(k), gamma) * 255).astype(np.uint8)
+        bandes[k] = cv2.LUT(bandes[k], table)
     h, w = alpha.shape
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(max(2, w // SECTEUR), max(2, h // SECTEUR)))
     if couleur:
-        lab = cv2.cvtColor(np.dstack(img), cv2.COLOR_RGB2LAB)
+        lab = cv2.cvtColor(np.dstack(bandes), cv2.COLOR_RGB2LAB)
+        del bandes
         l = lab[:, :, 0]
         lab[:, :, 0] = cv2.addWeighted(clahe.apply(l), CONTRASTE_LOCAL, l, 1 - CONTRASTE_LOCAL, 0)
-        rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB).astype(np.float32)
+        rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
         del lab
-        gris = rgb @ np.array([0.3, 0.59, 0.11], np.float32)
-        img = [np.clip(gris + SATURATION * (rgb[:, :, k] - gris), 0, 255).astype(np.uint8) for k in range(3)]
-        del rgb, gris
+        for y in range(0, h, 1024):   # couleurs un peu adoucies, par bandes de lignes
+            b = rgb[y:y + 1024].astype(np.float32)
+            g = b @ np.array([0.3, 0.59, 0.11], np.float32)
+            rgb[y:y + 1024] = np.clip(g[..., None] + SATURATION * (b - g[..., None]), 0, 255).astype(np.uint8)
+        img = [rgb[:, :, k] for k in range(3)]
     else:
-        g = img[0]
+        g = bandes[0]
         img = [cv2.addWeighted(clahe.apply(g), CONTRASTE_LOCAL, g, 1 - CONTRASTE_LOCAL, 0)] * 3
     out = gdal.GetDriverByName("GTiff").Create(str(sortie), w, h, 4, gdal.GDT_Byte,
                                                ["TILED=YES", "COMPRESS=DEFLATE", "PREDICTOR=2", "BIGTIFF=YES"])
     out.SetGeoTransform(gt)
     out.SetProjection(proj)
-    for k, b in enumerate(img + [alpha]):
-        out.GetRasterBand(k + 1).WriteArray(np.where(utile, b, 0) if k < 3 else b)
+    for k, b in enumerate(img):
+        out.GetRasterBand(k + 1).WriteArray(np.where(utile, b, 0))
+    out.GetRasterBand(4).WriteArray(alpha)
     out.GetRasterBand(4).SetColorInterpretation(gdal.GCI_AlphaBand)
     out = None
-    return float(np.percentile(bandes[0][::pas, ::pas][ech], ETIREMENT[0])), \
-        float(np.percentile(bandes[0][::pas, ::pas][ech], ETIREMENT[1])), gamma
+    return limites[0][0], limites[0][1], gamma
 
 
 def main():
